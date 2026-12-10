@@ -18,12 +18,12 @@ serviceAccount:
     roleName: "kanopy-prod-cicd-irsa"
 image:
   repository: 795250896452.dkr.ecr.us-east-1.amazonaws.com/industrysolutions/fsi-payments-frontend
-  tag: prod-35a654b-315
+  tag: prod-7809140-318
 # Sidecar containers configuration
 sidecarContainers:
   # Payment Converter V2 (port 8001)
   - name: converter
-    image: 795250896452.dkr.ecr.us-east-1.amazonaws.com/industrysolutions/fsi-payments-converter:prod-35a654b-315
+    image: 795250896452.dkr.ecr.us-east-1.amazonaws.com/industrysolutions/fsi-payments-converter:prod-7809140-318
     ports:
       - containerPort: 8001
         name: converter
@@ -65,7 +65,7 @@ sidecarContainers:
             key: SOLANA_NETWORK
   # Payment Agent (port 8002)
   - name: agent
-    image: 795250896452.dkr.ecr.us-east-1.amazonaws.com/industrysolutions/fsi-payments-agent:prod-35a654b-315
+    image: 795250896452.dkr.ecr.us-east-1.amazonaws.com/industrysolutions/fsi-payments-agent:prod-7809140-318
     ports:
       - containerPort: 8002
         name: agent
