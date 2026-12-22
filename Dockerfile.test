@@ -3,19 +3,17 @@ WORKDIR /app
 
 COPY frontend/package*.json ./
 
-RUN npm install --legacy-peer-deps
-RUN npm install -D @playwright/test --legacy-peer-deps
+RUN npm ci --legacy-peer-deps
 RUN npx playwright install --with-deps chromium
-      
-# Copy all frontend files INCLUDING configs
-COPY frontend/ ./
 
+# Copy all frontend files INCLUDING tests and playwright.config.js
+COPY frontend/ ./
 
 ARG BIAN_MODEL_URL=https://leafy-bank-bian-model.industrysolutions.staging.corp.mongodb.com
 ENV BIAN_MODEL_URL=$BIAN_MODEL_URL
 
-# Build the application
+# Build the application (playwright.config.js starts it with `npm run start`)
 RUN npm run build
 ENV APP_NAME=agentic-payments
 ENV ENV_NAME=staging
-CMD ["npx", "playwright", "test", "tests", "--reporter=json", ">", "results.json"]
+CMD ["npx", "playwright", "test", "tests"]
