@@ -1,0 +1,14 @@
+title = "fsi-payments-processing gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Known false positives"
+regexTarget = "secret"
+regexes = [
+  # Env var NAME in a secretKeyRef (`key: SOLANA_PRIVATE_KEY_2`), not a value; real value lives in ksec.
+  '''^SOLANA_PRIVATE_KEY_2$''',
+  # Public USDC token contract address on Polygon.
+  '''^0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174$''',
+]
