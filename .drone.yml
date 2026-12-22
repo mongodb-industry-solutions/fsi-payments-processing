@@ -1,11 +1,103 @@
+# Single-pod layout: frontend is the main container; converter (8001) and agent (8002) are sidecars.
+# Flow: PR to staging/main -> secret scan + dependency scan + build check (no push, no deploy)
+#       staging push -> build -> deploy staging -> QA job -> quality gate -> retag prod images
+#       -> commit new tags to environment/production.yaml -> main push deploys prod.
 ---
 kind: pipeline
 type: kubernetes
-name: staging-combined
+name: validate-pr
+
+trigger:
+  event:
+    - pull_request
+  branch:
+    - staging
+    - main
+
+steps:
+  # Security gates run on every PR regardless of which files changed.
+  - name: secret-scan
+    image: zricethezav/gitleaks:latest
+    commands:
+      - gitleaks detect --source . --verbose
+    when:
+      event:
+        - pull_request
+
+  - name: dependency-scan
+    image: ghcr.io/aquasecurity/trivy:0.77.0
+    commands:
+      - trivy fs --severity CRITICAL --exit-code 1 .
+    when:
+      event:
+        - pull_request
+
+  # Build checks only verify the image builds (no_push); they run when the touched files affect that image.
+  - name: build-check-converter
+    image: plugins/kaniko-ecr
+    settings:
+      no_push: true
+      registry: 795250896452.dkr.ecr.us-east-1.amazonaws.com
+      repo: industrysolutions/fsi-payments-converter
+      dockerfile: Dockerfile.converter
+      context: .
+    when:
+      event:
+        - pull_request
+      paths:
+        include:
+          - "backend/payment_converter_v2/**"
+          - "Dockerfile.converter"
+
+  - name: build-check-agent
+    image: plugins/kaniko-ecr
+    settings:
+      no_push: true
+      registry: 795250896452.dkr.ecr.us-east-1.amazonaws.com
+      repo: industrysolutions/fsi-payments-agent
+      dockerfile: Dockerfile.agent
+      context: .
+    when:
+      event:
+        - pull_request
+      paths:
+        include:
+          - "backend/payment_agent/**"
+          - "Dockerfile.agent"
+
+  - name: build-check-frontend
+    image: plugins/kaniko-ecr
+    settings:
+      no_push: true
+      registry: 795250896452.dkr.ecr.us-east-1.amazonaws.com
+      repo: industrysolutions/fsi-payments-frontend
+      dockerfile: Dockerfile.frontend
+      context: .
+      build_args:
+        - BIAN_MODEL_URL=https://leafy-bank-bian-model.industrysolutions.staging.corp.mongodb.com
+    when:
+      event:
+        - pull_request
+      paths:
+        include:
+          - "frontend/**"
+          - "Dockerfile.frontend"
+
+---
+kind: pipeline
+type: kubernetes
+name: staging
+
+# One staging run at a time: runs share one staging release, one QA Job name
+# and the :latest QA image, so overlapping runs would test each other's code.
+concurrency:
+  limit: 1
 
 trigger:
   branch:
     - staging
+  event:
+    - push
   paths:
     exclude:
       - README.md
@@ -16,66 +108,45 @@ trigger:
       - backend/data/**
 
 steps:
-  # Step 1: Generate github_token
-  - name: generate-git-app-token
-    image: alpine:latest
-    environment:
-      GIT_APP_ID:
-        from_secret: git_app_id
-      GIT_APP_PRIVATE_KEY:
-        from_secret: git_app_private_key
-    commands:
-      - apk add --no-cache openssl jq curl
-      - |
-        set -euo pipefail
-
-        echo "$GIT_APP_PRIVATE_KEY" > /tmp/key.pem
-        chmod 600 /tmp/key.pem
-
-        # Build JWT
-        NOW=$(date +%s)
-        HEADER=$(printf '{"alg":"RS256","typ":"JWT"}' | openssl base64 -A | tr '+/' '-_' | tr -d '=')
-        PAYLOAD=$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' $((NOW-60)) $((NOW+540)) "$GIT_APP_ID" | openssl base64 -A | tr '+/' '-_' | tr -d '=')
-        SIG=$(printf '%s' "$HEADER.$PAYLOAD" | openssl dgst -sha256 -sign /tmp/key.pem -binary | openssl base64 -A | tr '+/' '-_' | tr -d '=')
-        JWT="$HEADER.$PAYLOAD.$SIG"
-
-        # Get installation ID
-        INSTALLATION_ID=$(curl -sf \
-          -H "Authorization: Bearer $JWT" \
-          -H "Accept: application/vnd.github+json" \
-          "https://api.github.com/repos/${DRONE_REPO}/installation" \
-          | jq -r .id)
-
-        echo "Installation ID: $INSTALLATION_ID"
-
-        # Get token — pipe DIRECTLY from curl to jq to file
-        # No intermediate variable capture that Drone might mask/corrupt
-        curl -sf -X POST \
-          -H "Authorization: Bearer $JWT" \
-          -H "Accept: application/vnd.github+json" \
-          "https://api.github.com/app/installations/$INSTALLATION_ID/access_tokens" \
-          | jq -r .token \
-          | tr -d '\n' > .git-token
-        rm /tmp/key.pem
-        # Verify — check length without exposing content
-        SIZE=$(wc -c < .git-token)
-        FIRST=$(head -c 4 .git-token)
-        echo "Token file: $SIZE bytes, starts with: $FIRST"
-
-        if [ "$SIZE" -lt 30 ]; then
-          echo "❌ Token too short"
-          exit 1
-        fi
-        if [ "$FIRST" != "ghs_" ]; then
-          echo "❌ Token doesn't start with 'ghs_'"
-          exit 1
-        fi
-        echo "✅ Token generated correctly"
+  # Step 1: Build and publish images
+  - name: publish-converter
+    image: plugins/kaniko-ecr
+    settings:
+      create_repository: true
+      registry: 795250896452.dkr.ecr.us-east-1.amazonaws.com
+      repo: industrysolutions/fsi-payments-converter
+      dockerfile: Dockerfile.converter
+      context: .
+      tags:
+        - git-${DRONE_COMMIT_SHA:0:7}-${DRONE_BUILD_NUMBER}
+        - latest
+      access_key:
+        from_secret: ecr_access_key
+      secret_key:
+        from_secret: ecr_secret_key
     when:
       event:
-        - push        
-        
-  # Step 2: Build and publish Frontend Docker image
+        - push
+
+  - name: publish-agent
+    image: plugins/kaniko-ecr
+    settings:
+      create_repository: true
+      registry: 795250896452.dkr.ecr.us-east-1.amazonaws.com
+      repo: industrysolutions/fsi-payments-agent
+      dockerfile: Dockerfile.agent
+      context: .
+      tags:
+        - git-${DRONE_COMMIT_SHA:0:7}-${DRONE_BUILD_NUMBER}
+        - latest
+      access_key:
+        from_secret: ecr_access_key
+      secret_key:
+        from_secret: ecr_secret_key
+    when:
+      event:
+        - push
+
   - name: publish-frontend
     image: plugins/kaniko-ecr
     settings:
@@ -97,48 +168,8 @@ steps:
       event:
         - push
 
-  # Step 3: Build and publish Converter Docker image
-  - name: publish-converter
-    image: plugins/kaniko-ecr
-    settings:
-      create_repository: true
-      registry: 795250896452.dkr.ecr.us-east-1.amazonaws.com
-      repo: industrysolutions/fsi-payments-converter
-      dockerfile: Dockerfile.converter
-      context: .
-      tags:
-        - git-${DRONE_COMMIT_SHA:0:7}-${DRONE_BUILD_NUMBER}
-        - latest
-      access_key:
-        from_secret: ecr_access_key
-      secret_key:
-        from_secret: ecr_secret_key
-    when:
-      event:
-        - push
-
-  # # Step 4: Build and publish Agent Docker image
-  - name: publish-agent
-    image: plugins/kaniko-ecr
-    settings:
-      create_repository: true
-      registry: 795250896452.dkr.ecr.us-east-1.amazonaws.com
-      repo: industrysolutions/fsi-payments-agent
-      dockerfile: Dockerfile.agent
-      context: .
-      tags:
-        - git-${DRONE_COMMIT_SHA:0:7}-${DRONE_BUILD_NUMBER}
-        - latest
-      access_key:
-        from_secret: ecr_access_key
-      secret_key:
-        from_secret: ecr_secret_key
-    when:
-      event:
-        - push
-
-  # Step 5: Deploy combined pod (frontend + converter sidecar + agent sidecar)
-  - name: deploy-combined-staging
+  # Step 2: Deploy one pod: frontend (main container) + converter and agent (sidecars)
+  - name: deploy-staging
     image: public.ecr.aws/kanopy/drone-helm:v3
     settings:
       chart: mongodb/web-app
@@ -148,29 +179,22 @@ steps:
       release: fsi-payments-processing
       values_files: ["environment/staging.yaml"]
       values:
-        # Frontend (main container) image
         - "image.tag=git-${DRONE_COMMIT_SHA:0:7}-${DRONE_BUILD_NUMBER}"
         - "image.repository=795250896452.dkr.ecr.us-east-1.amazonaws.com/industrysolutions/fsi-payments-frontend"
-        # Converter sidecar image
         - "sidecarContainers[0].image=795250896452.dkr.ecr.us-east-1.amazonaws.com/industrysolutions/fsi-payments-converter:git-${DRONE_COMMIT_SHA:0:7}-${DRONE_BUILD_NUMBER}"
-        # Agent sidecar image
         - "sidecarContainers[1].image=795250896452.dkr.ecr.us-east-1.amazonaws.com/industrysolutions/fsi-payments-agent:git-${DRONE_COMMIT_SHA:0:7}-${DRONE_BUILD_NUMBER}"
-        # Ingress
         - "ingress.enabled=true"
         - "ingress.hosts[0]=fsi-payments-processing.industrysolutions.staging.corp.mongodb.com"
-        # Service mesh
         - "mesh.enabled=true"
-        # Frontend resources (reduced based on observed usage)
+        # Reduced defaults for demos - increase if OOMKilled
         - "resources.limits.cpu=500m"
         - "resources.limits.memory=512Mi"
         - "resources.requests.cpu=100m"
         - "resources.requests.memory=256Mi"
-        # Converter sidecar resources (reduced based on observed usage)
         - "sidecarContainers[0].resources.limits.cpu=500m"
         - "sidecarContainers[0].resources.limits.memory=512Mi"
         - "sidecarContainers[0].resources.requests.cpu=100m"
         - "sidecarContainers[0].resources.requests.memory=256Mi"
-        # Agent sidecar resources (reduced based on observed usage)
         - "sidecarContainers[1].resources.limits.cpu=250m"
         - "sidecarContainers[1].resources.limits.memory=256Mi"
         - "sidecarContainers[1].resources.requests.cpu=50m"
@@ -179,11 +203,31 @@ steps:
       kubernetes_token:
         from_secret: staging_kubernetes_token
     when:
-      branch:
-        - staging
       event:
         - push
-  # Step 6: Build and publish QA Docker image
+
+  # Block until the new pods serve traffic, so QA never tests the previous build.
+  # Deployment name assumes the mongodb/web-app chart's "<release>-web-app"; confirm on the first run.
+  - name: wait-for-staging-rollout
+    image: alpine/k8s:1.31.5
+    environment:
+      STAGING_KUBE_TOKEN:
+        from_secret: staging_kubernetes_token
+    commands:
+      - |
+        K="kubectl --server=https://api.staging.corp.mongodb.com --token=$STAGING_KUBE_TOKEN --insecure-skip-tls-verify --namespace=industrysolutions"
+        if ! $K rollout status deployment/fsi-payments-processing-web-app --timeout=300s; then
+          echo "❌ Staging rollout did not complete"
+          $K get pods -l app.kubernetes.io/instance=fsi-payments-processing -o wide || true
+          $K get events --sort-by=.lastTimestamp | tail -30 || true
+          exit 1
+        fi
+        echo "✅ Staging rollout complete"
+    when:
+      event:
+        - push
+
+  # Step 3: Run Playwright QA against staging
   - name: publish-qatest
     image: plugins/kaniko-ecr
     settings:
@@ -203,9 +247,8 @@ steps:
     when:
       event:
         - push
-        
-  # Step 7: Apply QA Batch Job on Kanopy    
-  - name: running-qa-test 
+
+  - name: kubectl-apply
     image: alpine/k8s:1.31.5
     environment:
       STAGING_KUBE_TOKEN:
@@ -235,7 +278,7 @@ steps:
           if [ "$${S:-0}" -ge 1 ]; then echo "✅ Test job completed"; exit 0; fi
           if [ "$${F:-0}" -ge 1 ]; then
             echo "❌ Test job failed."
-            kubectl logs job/agentic-payments-qatest -c playwright --tail=200 --server=https://api.staging.corp.mongodb.com --token="$STAGING_KUBE_TOKEN" --insecure-skip-tls-verify --namespace=industrysolutions || true
+            kubectl logs job/agentic-payments-qatest -c qatest --tail=200 --server=https://api.staging.corp.mongodb.com --token="$STAGING_KUBE_TOKEN" --insecure-skip-tls-verify --namespace=industrysolutions || true
             exit 1
           fi
           sleep 20
@@ -246,7 +289,7 @@ steps:
       event:
         - push
         
-  # Step 8: Analyse the QA Test Results 
+  # Step 4: Gate promotion on QA results
   - name: quality-gate
     image: alpine
     environment:
@@ -284,7 +327,7 @@ steps:
       event:
         - push        
         
-  # Step 9: Retag the staging docker images and promote them to prod
+  # Step 5: Retag the tested images for prod
   - name: retag-image-for-prod
     image: amazon/aws-cli:latest
     environment:
@@ -296,89 +339,144 @@ steps:
     commands:
       - |
         set -e
-        REGISTRY="795250896452.dkr.ecr.us-east-1.amazonaws.com"
         REPO="industrysolutions"
         QA_TAG="git-${DRONE_COMMIT_SHA:0:7}-${DRONE_BUILD_NUMBER}"
         PROD_TAG="prod-${DRONE_COMMIT_SHA:0:7}-${DRONE_BUILD_NUMBER}"
 
-        echo "Retagging $REGISTRY/$REPO/fsi-payments-frontend:$QA_TAG → $PROD_TAG"
-
-        MANIFEST_FRONTEND=$(aws ecr batch-get-image --repository-name "$REPO/fsi-payments-frontend" --image-ids imageTag="$QA_TAG" --query 'images[0].imageManifest' --output text)
-        MANIFEST_AGENT=$(aws ecr batch-get-image --repository-name "$REPO/fsi-payments-agent" --image-ids imageTag="$QA_TAG" --query 'images[0].imageManifest' --output text)
-        MANIFEST_CONVERTER=$(aws ecr batch-get-image --repository-name "$REPO/fsi-payments-converter" --image-ids imageTag="$QA_TAG" --query 'images[0].imageManifest' --output text)
-
-        if [ -z "$MANIFEST_FRONTEND" ] || [ "$MANIFEST_FRONTEND" = "None" ]; then
-          echo "❌ QA image $QA_TAG not found in ECR"
-          exit 1
-        fi
-
-        aws ecr put-image --repository-name "$REPO/fsi-payments-frontend" --image-tag "$PROD_TAG" --image-manifest "$MANIFEST_FRONTEND" >/dev/null 2>&1 || echo "⚠️  $PROD_TAG already exists (ok)"
-        aws ecr put-image --repository-name "$REPO/fsi-payments-agent" --image-tag "$PROD_TAG" --image-manifest "$MANIFEST_AGENT" >/dev/null 2>&1 || echo "⚠️  $PROD_TAG already exists (ok)"
-        aws ecr put-image --repository-name "$REPO/fsi-payments-converter" --image-tag "$PROD_TAG" --image-manifest "$MANIFEST_CONVERTER" >/dev/null 2>&1 || echo "⚠️  $PROD_TAG already exists (ok)"
-        echo "✅ Retagged $QA_TAG as $PROD_TAG"
+        for COMP in converter agent frontend; do
+          NAME="$REPO/fsi-payments-$COMP"
+          MANIFEST=$(aws ecr batch-get-image --repository-name "$NAME" --image-ids imageTag="$QA_TAG" --query 'images[0].imageManifest' --output text)
+          if [ -z "$MANIFEST" ] || [ "$MANIFEST" = "None" ]; then
+            echo "❌ QA image $NAME:$QA_TAG not found in ECR"
+            exit 1
+          fi
+          aws ecr put-image --repository-name "$NAME" --image-tag "$PROD_TAG" --image-manifest "$MANIFEST" >/dev/null 2>&1 || echo "⚠️  $NAME:$PROD_TAG already exists (ok)"
+          echo "✅ Retagged $NAME:$QA_TAG as $PROD_TAG"
+        done
     when:
       event:
-        - push        
+        - push
 
-  # Step 10: Update the image tags in kubernetes manifest for prod        
+  # Step 6: Record the prod tags in the prod manifests.
+  # The GitHub App token is minted here, right before the push, and revoked
+  # on exit, so earlier steps (third-party plugin images) never see it.
   - name: update-image-tag
     image: alpine/git:latest
+    environment:
+      GIT_APP_ID:
+        from_secret: git_app_id
+      GIT_APP_PRIVATE_KEY:
+        from_secret: git_app_private_key
     commands:
-      - apk add --no-cache yq curl jq
+      - apk add --no-cache yq openssl jq curl
       - |
         set -euo pipefail
-        trap 'rm -f /drone/src/.git-token' EXIT
- 
-        if [ ! -s /drone/src/.git-token ]; then
-          echo "❌ /drone/src/.git-token is missing or empty — check the token step"; exit 1
-        fi
-        GIT_TOKEN=$(tr -d '[:space:]' < /drone/src/.git-token)
- 
-        # Installation tokens expire after 1 hour; verify before using it
-        CHECK=$(curl -s -o /dev/null -w '%{http_code}' \
-          -H "Authorization: Bearer $GIT_TOKEN" -H "Accept: application/vnd.github+json" \
-          https://api.github.com/installation/repositories)
-        if [ "$CHECK" != "200" ]; then
-          echo "❌ GitHub token rejected (HTTP $CHECK) — expired or invalid"; exit 1
-        fi
-        echo "✅ GitHub token valid"
- 
+
+        GH_API="https://api.github.com"
+        API="$GH_API/repos/${DRONE_REPO}"
+        TOKEN=""
+        PR_BRANCH=""
+        revoke_token() {
+          # Remove the temporary branch if the step failed before the merge cleanup
+          if [ -n "$TOKEN" ] && [ -n "$PR_BRANCH" ]; then
+            curl -s -o /dev/null -X DELETE \
+              -H "Authorization: Bearer $TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "$API/git/refs/heads/$PR_BRANCH" || true
+          fi
+          if [ -n "$TOKEN" ]; then
+            curl -s -o /dev/null -w "Token revoked (HTTP %{http_code})\n" -X DELETE \
+              -H "Authorization: Bearer $TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "$GH_API/installation/token" || true
+          fi
+          rm -f /tmp/key.pem
+        }
+        trap revoke_token EXIT
+
+        printf '%s\n' "$GIT_APP_PRIVATE_KEY" > /tmp/key.pem
+        chmod 600 /tmp/key.pem
+
+        b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+        NOW=$(date +%s)
+        HEADER=$(printf '{"alg":"RS256","typ":"JWT"}' | b64url)
+        PAYLOAD=$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' $((NOW-60)) $((NOW+540)) "$GIT_APP_ID" | b64url)
+        SIG=$(printf '%s' "$HEADER.$PAYLOAD" | openssl dgst -sha256 -sign /tmp/key.pem -binary | b64url)
+        JWT="$HEADER.$PAYLOAD.$SIG"
+        rm -f /tmp/key.pem
+
+        INSTALLATION_ID=$(curl -sf \
+          -H "Authorization: Bearer $JWT" \
+          -H "Accept: application/vnd.github+json" \
+          "$GH_API/repos/${DRONE_REPO}/installation" | jq -r .id)
+
+        # Scope the token to this repo: contents (push branch, merge) + pull_requests (open PR)
+        REPO_NAME=$(printf '%s' "${DRONE_REPO}" | cut -d/ -f2)
+        BODY=$(jq -nc --arg r "$REPO_NAME" '{repositories: [$r], permissions: {contents: "write", pull_requests: "write"}}')
+        TOKEN=$(curl -sf -X POST \
+          -H "Authorization: Bearer $JWT" \
+          -H "Accept: application/vnd.github+json" \
+          -d "$BODY" \
+          "$GH_API/app/installations/$INSTALLATION_ID/access_tokens" | jq -r .token)
+        case "$TOKEN" in
+          ghs_*) echo "✅ Repo-scoped token minted" ;;
+          *) TOKEN=""; echo "❌ Failed to mint GitHub App token"; exit 1 ;;
+        esac
+
         NEW_TAG="prod-${DRONE_COMMIT_SHA:0:7}-${DRONE_BUILD_NUMBER}"
         export NEW_TAG
         BASE="${DRONE_COMMIT_BRANCH}"
-        PR_BRANCH="promote/$NEW_TAG"
+        BRANCH="promote/$NEW_TAG"
         MANIFEST_FILE="environment/production.yaml"
         REG="795250896452.dkr.ecr.us-east-1.amazonaws.com/industrysolutions"
         TITLE="ISTISO-13: Promote fsi-pp $NEW_TAG [CI SKIP]"
-        API="https://api.github.com/repos/${DRONE_REPO}"
- 
+
         ghapi() {
-          curl -s -H "Authorization: Bearer $GIT_TOKEN" \
+          curl -s -H "Authorization: Bearer $TOKEN" \
                -H "Accept: application/vnd.github+json" "$@"
         }
- 
-        # 1. Create the tag-bump commit on a temporary branch
-        git clone "https://x-access-token:$GIT_TOKEN@github.com/${DRONE_REPO}.git" repo
-        cd repo
+
+        # 1. Create the tag-bump commit on a temporary branch.
+        # Clone outside the shared workspace so the token-bearing .git/config
+        # disappears with this container
+        git clone "https://x-access-token:$TOKEN@github.com/${DRONE_REPO}.git" /tmp/repo
+        cd /tmp/repo
         git config --global user.name  "CI[bot]"
         git config --global user.email "CI[bot]@users.noreply.github.com"
         git checkout "$BASE"
-        git checkout -b "$PR_BRANCH"
- 
+
+        # Stale-build guard: a queued older build must not overwrite a newer promotion.
+        # Skip if the branch moved past this commit with changes that trigger a staging run
+        # (ignore bot [CI SKIP] commits and the trigger's excluded paths).
+        if ! git merge-base --is-ancestor "${DRONE_COMMIT_SHA}" HEAD; then
+          echo "⏭️  ${DRONE_COMMIT_SHA} is no longer on $BASE — skipping promotion"
+          exit 0
+        fi
+        NEWER=$(git log --format=%h -i --invert-grep --grep='\[CI SKIP\]' "${DRONE_COMMIT_SHA}..HEAD" -- . \
+          ':!README.md' ':!THIRD-PARTY-NOTICES.md' \
+          ':!.gitignore' ':!EXAMPLE.env' ':!LICENSE' ':!backend/data')
+        if [ -n "$NEWER" ]; then
+          echo "⏭️  $BASE has newer commits ($(echo $NEWER | tr '\n' ' ')) — a later build will promote. Skipping."
+          exit 0
+        fi
+
+        git checkout -b "$BRANCH"
+
         yq -i '.image.tag = strenv(NEW_TAG)' $MANIFEST_FILE
         yq -i ".sidecarContainers[0].image = \"$REG/fsi-payments-converter:\" + strenv(NEW_TAG)" $MANIFEST_FILE
         yq -i ".sidecarContainers[1].image = \"$REG/fsi-payments-agent:\" + strenv(NEW_TAG)" $MANIFEST_FILE
- 
+
         if git diff --quiet; then
           echo "No changes — image tag already up to date"
           exit 0
         fi
         git add $MANIFEST_FILE
         git commit -m "$TITLE" $MANIFEST_FILE
-        git push origin "$PR_BRANCH"
- 
+        git push origin "$BRANCH"
+        PR_BRANCH="$BRANCH"
+
         # 2. Open the PR
-        jq -n --arg title "$TITLE" --arg head "$PR_BRANCH" --arg base "$BASE" \
+        jq -n --arg title "$TITLE" --arg head "$BRANCH" --arg base "$BASE" \
               --arg body "Automated promotion after QA gate passed. Build: ${DRONE_BUILD_LINK}" \
               '{title:$title, head:$head, base:$base, body:$body}' > /tmp/pr.json
         STATUS=$(ghapi -o /tmp/pr-resp.json -w '%{http_code}' -X POST "$API/pulls" -d @/tmp/pr.json)
@@ -387,7 +485,7 @@ steps:
         fi
         PR=$(jq -r .number /tmp/pr-resp.json)
         echo "Opened PR #$PR: $(jq -r .html_url /tmp/pr-resp.json)"
- 
+
         # 3. Wait for GitHub to compute mergeability (null = still computing)
         MERGEABLE=null
         for i in $(seq 1 12); do
@@ -398,7 +496,7 @@ steps:
         if [ "$MERGEABLE" != "true" ]; then
           echo "❌ PR #$PR is not mergeable (mergeable=$MERGEABLE), e.g. a conflict"; exit 1
         fi
- 
+
         # 4. Squash-merge as the app. GitHub signs the squash commit,
         #    and the commit title keeps [CI SKIP].
         jq -n --arg t "$TITLE" '{merge_method:"squash", commit_title:$t}' > /tmp/merge.json
@@ -409,21 +507,18 @@ steps:
           exit 1
         fi
         echo "✅ Merged PR #$PR into $BASE"
- 
-        # 5. Clean up the temporary branch
-        ghapi -X DELETE "$API/git/refs/heads/$PR_BRANCH" > /dev/null || true
-        echo "✅ Pushed image tag update to ${DRONE_COMMIT_BRANCH}"
-        cd ..
-        rm -f /drone/src/.git-token
-        
+
+        # 5. Clean up the temporary branch (the EXIT trap handles failures)
+        ghapi -X DELETE "$API/git/refs/heads/$BRANCH" > /dev/null || true
+        PR_BRANCH=""
     when:
       event:
-        - push        
+        - push
 
 ---
 kind: pipeline
 type: kubernetes
-name: production-combined
+name: production
 
 trigger:
   branch:
@@ -440,8 +535,7 @@ trigger:
       - backend/data/**
 
 steps:
-  # Step 1: Deploy combined pod to production
-  - name: deploy-combined-prod
+  - name: deploy-prod
     image: public.ecr.aws/kanopy/drone-helm:v3
     settings:
       chart: mongodb/web-app
@@ -451,22 +545,17 @@ steps:
       release: fsi-payments-processing-bian-prod
       values_files: ["environment/production.yaml"]
       values:
-        # Ingress
         - "ingress.enabled=true"
         - "ingress.hosts[0]=fsi-payments-processing-bian.industrysolutions.prod.corp.mongodb.com"
-        # Service mesh
         - "mesh.enabled=true"
-        # Frontend resources (reduced based on observed usage)
         - "resources.limits.cpu=500m"
         - "resources.limits.memory=512Mi"
         - "resources.requests.cpu=100m"
         - "resources.requests.memory=256Mi"
-        # Converter sidecar resources (reduced based on observed usage)
         - "sidecarContainers[0].resources.limits.cpu=500m"
         - "sidecarContainers[0].resources.limits.memory=512Mi"
         - "sidecarContainers[0].resources.requests.cpu=100m"
         - "sidecarContainers[0].resources.requests.memory=256Mi"
-        # Agent sidecar resources (reduced based on observed usage)
         - "sidecarContainers[1].resources.limits.cpu=250m"
         - "sidecarContainers[1].resources.limits.memory=256Mi"
         - "sidecarContainers[1].resources.requests.cpu=50m"
@@ -475,11 +564,8 @@ steps:
       kubernetes_token:
         from_secret: prod_kubernetes_token
     when:
-      branch:
-        - main
       event:
         - push
       paths:
         include:
           - "environment/production.yaml"
-  
