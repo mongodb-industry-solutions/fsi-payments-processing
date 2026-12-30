@@ -20,27 +20,23 @@ class AILaneService:
     def __init__(
         self,
         bedrock_service: BedrockService = None,
-        model_haiku: str = "us.anthropic.claude-haiku-4-5-20251001-v1:0",
-        model_sonnet: str = "anthropic.claude-3-5-sonnet-20240620-v1:0"
+        model_haiku: str = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
     ):
         """
         Initialize AI Lane service.
         
         Args:
             bedrock_service: BedrockService instance (uses singleton if None)
-            model_haiku: Haiku model ID for simple tasks
-            model_sonnet: Sonnet model ID for complex tasks
+            model_haiku: Haiku model ID
         """
         self.bedrock = bedrock_service or get_bedrock_service()
         self.model_haiku = model_haiku
-        self.model_sonnet = model_sonnet
     
     async def extract_field(
         self,
         input_text: str,
         prompt: str = "",
-        field_type: str = "remittance",
-        use_sonnet: bool = False
+        field_type: str = "remittance"
     ) -> Dict[str, Any]:
         """
         Extract structured data from unstructured field using AI.
@@ -49,7 +45,6 @@ class AILaneService:
             input_text: Text to extract from
             prompt: Optional custom prompt (uses default if empty)
             field_type: Type of field being extracted
-            use_sonnet: Use Sonnet instead of Haiku for complex tasks
             
         Returns:
             Dictionary with:
@@ -65,17 +60,14 @@ class AILaneService:
             return self._fallback_extraction(input_text, field_type)
         
         try:
-            # Select model
-            model_id = self.model_sonnet if use_sonnet else self.model_haiku
-            
             # Build complete prompt
             full_prompt = self._build_prompt(prompt, input_text, field_type)
             
-            logger.debug(f"Extracting {field_type} using {model_id}")
+            logger.debug(f"Extracting {field_type} using {self.model_haiku}")
             
             # Call Bedrock API
             response_body = self.bedrock.invoke_model(
-                model_id=model_id,
+                model_id=self.model_haiku,
                 prompt=full_prompt,
                 max_tokens=1000,
                 temperature=0.1
@@ -116,7 +108,7 @@ class AILaneService:
                 "data": extracted_data,
                 "confidence": confidence,
                 "raw_response": extracted_text,
-                "model_used": model_id,
+                "model_used": self.model_haiku,
                 "processing_lane": "AI"
             }
             
@@ -283,7 +275,6 @@ class AILaneService:
                 - input_text: Text to extract from
                 - prompt: Optional prompt template
                 - field_type: Field type
-                - use_sonnet: Optional, use Sonnet model
                 
         Returns:
             List of extraction results
@@ -294,8 +285,7 @@ class AILaneService:
             result = await self.extract_field(
                 input_text=extraction.get("input_text", ""),
                 prompt=extraction.get("prompt", ""),
-                field_type=extraction.get("field_type", "remittance"),
-                use_sonnet=extraction.get("use_sonnet", False)
+                field_type=extraction.get("field_type", "remittance")
             )
             results.append(result)
         
@@ -328,15 +318,13 @@ _ai_lane_instance = None
 
 
 def get_ai_lane_service(
-    model_haiku: str = "us.anthropic.claude-haiku-4-5-20251001-v1:0",
-    model_sonnet: str = "anthropic.claude-3-5-sonnet-20240620-v1:0"
+    model_haiku: str = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
 ) -> AILaneService:
     """
     Get or create an AI Lane service singleton instance.
     
     Args:
         model_haiku: Haiku model ID
-        model_sonnet: Sonnet model ID
         
     Returns:
         AILaneService instance
@@ -344,8 +332,7 @@ def get_ai_lane_service(
     global _ai_lane_instance
     if _ai_lane_instance is None:
         _ai_lane_instance = AILaneService(
-            model_haiku=model_haiku,
-            model_sonnet=model_sonnet
+            model_haiku=model_haiku
         )
     return _ai_lane_instance
 

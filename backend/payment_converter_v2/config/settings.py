@@ -21,10 +21,6 @@ class Settings(BaseSettings):
         default="arn:aws:bedrock:us-east-1:275662791714:application-inference-profile/q93cifjfcpa1",
         description="Haiku model ID for simple AI tasks"
     )
-    ai_model_sonnet: str = Field(
-        default="arn:aws:bedrock:us-east-1:275662791714:application-inference-profile/pbsav3g2fr8d",
-        description="Sonnet model ID for complex AI tasks"
-    )
 
     # Service Configuration
     log_level: str = Field(default="INFO", description="Logging level")
