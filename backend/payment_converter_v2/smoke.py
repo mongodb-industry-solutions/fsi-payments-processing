@@ -2,9 +2,15 @@
 
 import asyncio
 import json
+import logging
+import os
+import sys
 import time
+import traceback
+from urllib.parse import unquote, urlsplit
 
 import httpx
+from dotenv import dotenv_values
 
 from config import get_settings
 from src.services import MongoDBService, get_bedrock_service
@@ -35,6 +41,50 @@ JAPAN
 :70:SMOKE TEST ELECTRONIC COMPONENTS
 :71A:SHA
 -}"""
+
+SECRET_ENV_VARS = (
+    "MONGODB_URI",
+    "VOYAGE_API_KEY",
+    "SOLANA_RPC_ENDPOINT",
+    "SOLANA_PRIVATE_KEY",
+    "SOLANA_PRIVATE_KEY_2",
+)
+DOTENV_SECRETS = {name.upper(): value for name, value in dotenv_values(".env").items()}
+
+
+def redact(text):
+    secrets = {
+        name: os.environ.get(name) or DOTENV_SECRETS.get(name) for name in SECRET_ENV_VARS
+    }
+    # Drivers can quote the password without the rest of the URI.
+    try:
+        password = urlsplit(secrets["MONGODB_URI"] or "").password
+    except ValueError:
+        password = None
+    secrets["MONGODB_PASSWORD"] = password
+    secrets["MONGODB_PASSWORD_DECODED"] = unquote(password) if password else None
+    for name, value in secrets.items():
+        if value:
+            text = text.replace(value, f"<{name}>")
+    return text
+
+
+def print_redacted_traceback(kind, error, trace):
+    sys.stderr.write(redact("".join(traceback.format_exception(kind, error, trace))))
+
+
+class RedactingHandler(logging.StreamHandler):
+    def emit(self, record):
+        try:
+            self.stream.write(redact(self.format(record)) + self.terminator)
+            self.flush()
+        except Exception:
+            self.handleError(record)
+
+
+# This output lands in the Drone log, which does not mask the app's secrets.
+sys.excepthook = print_redacted_traceback
+logging.basicConfig(handlers=[RedactingHandler()], force=True)
 
 settings = get_settings()
 CONVERTER_URL = f"http://localhost:{settings.api_port}"
