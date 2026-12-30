@@ -71,7 +71,7 @@ async def check_configs():
 
 def check_models():
     bedrock = get_bedrock_service(settings.aws_default_region)
-    for model_id in (settings.ai_model_haiku, settings.ai_model_sonnet, LLMFieldMapper.MODEL_ID):
+    for model_id in (settings.ai_model_haiku, LLMFieldMapper.MODEL_ID):
         assert bedrock.invoke_model(model_id, "Reply OK", max_tokens=5)["content"], f"No reply from {model_id}"
         print(f"ok  model {model_id}")
 

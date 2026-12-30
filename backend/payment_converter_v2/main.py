@@ -68,7 +68,7 @@ async def root():
         "capabilities": {
             "conversion_formats": ["MT103 → pacs.008", "...more via MongoDB configs"],
             "processing_lanes": ["RULES (80%)", "AI (15%)", "HUMAN (5%)"],
-            "ai_models": ["Claude Haiku", "Claude Sonnet"]
+            "ai_models": ["Claude Haiku"]
         },
         "endpoints": {
             "docs": "/docs",

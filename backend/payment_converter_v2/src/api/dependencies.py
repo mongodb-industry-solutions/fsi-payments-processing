@@ -22,8 +22,7 @@ settings = get_settings()
 mongodb_service = MongoDBService(settings.mongodb_uri, settings.database_name)
 bedrock_service = get_bedrock_service(settings.aws_default_region)
 ai_lane_service = get_ai_lane_service(
-    model_haiku=settings.ai_model_haiku,
-    model_sonnet=settings.ai_model_sonnet
+    model_haiku=settings.ai_model_haiku
 )
 converter = Converter(
     mongodb_service=mongodb_service,
