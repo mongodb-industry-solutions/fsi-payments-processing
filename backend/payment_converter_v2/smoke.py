@@ -7,9 +7,10 @@ import os
 import sys
 import time
 import traceback
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import httpx
+from dotenv import dotenv_values
 
 from config import get_settings
 from src.services import MongoDBService, get_bedrock_service
@@ -48,15 +49,20 @@ SECRET_ENV_VARS = (
     "SOLANA_PRIVATE_KEY",
     "SOLANA_PRIVATE_KEY_2",
 )
+DOTENV_SECRETS = {name.upper(): value for name, value in dotenv_values(".env").items()}
 
 
 def redact(text):
-    secrets = {name: os.environ.get(name) for name in SECRET_ENV_VARS}
+    secrets = {
+        name: os.environ.get(name) or DOTENV_SECRETS.get(name) for name in SECRET_ENV_VARS
+    }
     # Drivers can quote the password without the rest of the URI.
     try:
-        secrets["MONGODB_PASSWORD"] = urlsplit(secrets["MONGODB_URI"] or "").password
+        password = urlsplit(secrets["MONGODB_URI"] or "").password
     except ValueError:
-        secrets["MONGODB_PASSWORD"] = None
+        password = None
+    secrets["MONGODB_PASSWORD"] = password
+    secrets["MONGODB_PASSWORD_DECODED"] = unquote(password) if password else None
     for name, value in secrets.items():
         if value:
             text = text.replace(value, f"<{name}>")
