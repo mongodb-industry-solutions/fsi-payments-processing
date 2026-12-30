@@ -342,7 +342,7 @@ make clean
 
 - Check that you've created `.env` files in `backend/payment_converter_v2/` and `backend/payment_agent/` that contain your valid (and working) MongoDB URI and AWS credentials.
 - Ensure your MongoDB Atlas cluster has Atlas Search indexes configured for the `bank_details` and `ifsc_codes` collections if using the payment agent.
-- Verify AWS credentials have Bedrock model access (Claude Haiku / Sonnet).
+- Verify AWS credentials have Bedrock model access (Claude Haiku).
 
 ### Frontend Errors
 

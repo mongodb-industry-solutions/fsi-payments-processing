@@ -21,10 +21,6 @@ class Settings(BaseSettings):
         default="arn:aws:bedrock:us-east-1:275662791714:application-inference-profile/q93cifjfcpa1",
         description="Haiku model ID for simple AI tasks"
     )
-    ai_model_sonnet: str = Field(
-        default="arn:aws:bedrock:us-east-1:275662791714:application-inference-profile/pbsav3g2fr8d",
-        description="Sonnet model ID for complex AI tasks"
-    )
 
     # Service Configuration
     log_level: str = Field(default="INFO", description="Logging level")
@@ -66,6 +62,7 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         case_sensitive=False,
+        hide_input_in_errors=True,  # errors reach CI logs
         extra="ignore"  # Ignore extra fields from converter_service .env
     )
 

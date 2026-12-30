@@ -18,6 +18,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from langgraph.types import Command
 
+from agents import create_llm
 from graph import get_workflow
 from models import (
     ProcessPaymentRequest,
@@ -25,6 +26,7 @@ from models import (
     ResumeWorkflowRequest,
 )
 from streaming import make_serializable, sse_event, SSE_HEADERS
+from tools import atlas_search, vector_search
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -70,6 +72,34 @@ async def health_check() -> HealthResponse:
         service="Payment Agent System",
         version="1.0.0"
     )
+
+
+# The UI scenarios depend on these lookups. Each one also proves its index is queryable.
+DEEP_HEALTH_SEARCHES = [
+    (atlas_search, {"collection": "bankDetails", "query": "DENSO CORPORATION", "search_fields": ["nameEnglish"]}),
+    (atlas_search, {"collection": "registeredEntities", "query": "HSBC", "search_fields": ["tradingNames"]}),
+    (vector_search, {"collection": "purposeCodes", "query": "platform API integration services"}),
+]
+
+
+# A plain def, so FastAPI runs these blocking calls off the event loop.
+@app.get(
+    "/api/v1/payment-agent/health/deep",
+    summary="Deep Health Check",
+    description="Run real searches and one model call. Used by the pipeline smoke test.",
+)
+def deep_health_check():
+    try:
+        for search, args in DEEP_HEALTH_SEARCHES:
+            result = search.invoke(args)
+            if not result["found"]:
+                raise RuntimeError(f"{search.name} on {args['collection']}: {result.get('error', 'no match')}")
+        if not create_llm().invoke("Reply OK").content:
+            raise RuntimeError("Agent model returned nothing")
+    except Exception as e:
+        logger.error(f"Deep health check failed: {e}", exc_info=True)
+        raise HTTPException(status_code=503, detail=str(e))
+    return {"status": "healthy"}
 
 
 @app.post(
