@@ -222,6 +222,21 @@ steps:
       event:
         - push
 
+  # Real calls to MongoDB, Bedrock and Voyage from inside the new pod. No mocks, no tolerated failures.
+  - name: smoke-test-staging
+    image: alpine/k8s:1.31.5
+    environment:
+      STAGING_KUBE_TOKEN:
+        from_secret: staging_kubernetes_token
+    commands:
+      - |
+        set -e
+        K="kubectl --server=https://api.staging.corp.mongodb.com --token=$STAGING_KUBE_TOKEN --namespace=industrysolutions"
+        $K exec deployment/fsi-payments-processing-web-app -c converter -- .venv/bin/python smoke.py
+    when:
+      event:
+        - push
+
   # Step 3: Run Playwright QA against staging
   - name: publish-qatest
     image: plugins/kaniko-ecr
@@ -494,6 +509,21 @@ steps:
           exit 1
         fi
         echo "✅ Production rollout complete"
+    when:
+      event:
+        - push
+
+  # Real calls to MongoDB, Bedrock and Voyage from inside the new pod. No mocks, no tolerated failures.
+  - name: smoke-test-prod
+    image: alpine/k8s:1.31.5
+    environment:
+      PROD_KUBE_TOKEN:
+        from_secret: prod_kubernetes_token
+    commands:
+      - |
+        set -e
+        K="kubectl --server=https://api.prod.corp.mongodb.com --token=$PROD_KUBE_TOKEN --namespace=industrysolutions"
+        $K exec deployment/fsi-payments-processing-bian-prod-web-app -c converter -- .venv/bin/python smoke.py
     when:
       event:
         - push
