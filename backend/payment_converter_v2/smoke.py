@@ -53,7 +53,10 @@ SECRET_ENV_VARS = (
 def redact(text):
     secrets = {name: os.environ.get(name) for name in SECRET_ENV_VARS}
     # Drivers can quote the password without the rest of the URI.
-    secrets["MONGODB_PASSWORD"] = urlsplit(secrets["MONGODB_URI"] or "").password
+    try:
+        secrets["MONGODB_PASSWORD"] = urlsplit(secrets["MONGODB_URI"] or "").password
+    except ValueError:
+        secrets["MONGODB_PASSWORD"] = None
     for name, value in secrets.items():
         if value:
             text = text.replace(value, f"<{name}>")
@@ -64,9 +67,18 @@ def print_redacted_traceback(kind, error, trace):
     sys.stderr.write(redact("".join(traceback.format_exception(kind, error, trace))))
 
 
+class RedactingHandler(logging.StreamHandler):
+    def emit(self, record):
+        try:
+            self.stream.write(redact(self.format(record)) + self.terminator)
+            self.flush()
+        except Exception:
+            self.handleError(record)
+
+
 # This output lands in the Drone log, which does not mask the app's secrets.
 sys.excepthook = print_redacted_traceback
-logging.disable(logging.CRITICAL)
+logging.basicConfig(handlers=[RedactingHandler()], force=True)
 
 settings = get_settings()
 CONVERTER_URL = f"http://localhost:{settings.api_port}"
