@@ -2,7 +2,12 @@
 
 import asyncio
 import json
+import logging
+import os
+import sys
 import time
+import traceback
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -35,6 +40,33 @@ JAPAN
 :70:SMOKE TEST ELECTRONIC COMPONENTS
 :71A:SHA
 -}"""
+
+SECRET_ENV_VARS = (
+    "MONGODB_URI",
+    "VOYAGE_API_KEY",
+    "SOLANA_RPC_ENDPOINT",
+    "SOLANA_PRIVATE_KEY",
+    "SOLANA_PRIVATE_KEY_2",
+)
+
+
+def redact(text):
+    secrets = {name: os.environ.get(name) for name in SECRET_ENV_VARS}
+    # Drivers can quote the password without the rest of the URI.
+    secrets["MONGODB_PASSWORD"] = urlsplit(secrets["MONGODB_URI"] or "").password
+    for name, value in secrets.items():
+        if value:
+            text = text.replace(value, f"<{name}>")
+    return text
+
+
+def print_redacted_traceback(kind, error, trace):
+    sys.stderr.write(redact("".join(traceback.format_exception(kind, error, trace))))
+
+
+# This output lands in the Drone log, which does not mask the app's secrets.
+sys.excepthook = print_redacted_traceback
+logging.disable(logging.CRITICAL)
 
 settings = get_settings()
 CONVERTER_URL = f"http://localhost:{settings.api_port}"
